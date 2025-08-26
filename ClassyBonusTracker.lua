@@ -16,6 +16,10 @@ local AceSerializer = LibStub("AceSerializer-3.0")
 local ClassyBonusTracker = AceAddon:NewAddon("ClassyBonusTracker", "AceEvent-3.0", "AceConsole-3.0", "AceComm-3.0")
 addon.core = ClassyBonusTracker
 
+-- Constants
+local ANNOUNCEMENT_DELAY = 0.1 -- Delay between announcement messages in seconds
+local MAX_ITEM_SLOTS = 3 -- Maximum number of items per player
+
 -- Default database structure
 local defaults = {
     profile = {
@@ -203,6 +207,16 @@ function ClassyBonusTracker:CreateMainWindow()
     end
 end
 
+-- Helper function to create empty class structure
+function ClassyBonusTracker:CreateEmptyClassStructure()
+    local classes = {}
+    local classOrder = {"Druid", "Hunter", "Mage", "Priest", "Rogue", "Shaman", "Warlock", "Warrior"}
+    for _, className in ipairs(classOrder) do
+        classes[className] = { players = {} }
+    end
+    return classes
+end
+
 -- Migration function to handle old data format
 function ClassyBonusTracker:MigrateOldData()
     -- Check if there's old importedData to migrate
@@ -235,16 +249,7 @@ function ClassyBonusTracker:ValidateDatasetStructures()
         if not dataset.isLegacy and not dataset.classes then
             print("|cFFFFFF00Warning:|r Fixing corrupted dataset: " .. name)
             -- Initialize the class structure for corrupted non-legacy datasets
-            dataset.classes = {
-                Druid = { players = {} },
-                Hunter = { players = {} },
-                Mage = { players = {} },
-                Priest = { players = {} },
-                Rogue = { players = {} },
-                Shaman = { players = {} },
-                Warlock = { players = {} },
-                Warrior = { players = {} }
-            }
+            dataset.classes = self:CreateEmptyClassStructure()
             dataset.modified = time()
         elseif dataset.isLegacy and not dataset.data then
             print("|cFFFFFF00Warning:|r Fixing corrupted legacy dataset: " .. name)
@@ -258,9 +263,12 @@ end
 
 -- Dataset Management Functions
 function ClassyBonusTracker:CreateDataset(name, data, headers, isLegacy)
-    if not name or name:trim() == "" then
+    if not name or type(name) ~= "string" or name:trim() == "" then
         return false, "Dataset name cannot be empty"
     end
+    
+    -- Sanitize the name
+    name = name:trim()
     
     -- Check if dataset already exists
     if self.db.profile.datasets[name] then
@@ -268,11 +276,11 @@ function ClassyBonusTracker:CreateDataset(name, data, headers, isLegacy)
     end
     
     local datasetData
-    if isLegacy or (data and #data > 0) then
+    if isLegacy or (data and type(data) == "table" and #data > 0) then
         -- Legacy import or data provided - use old format
         datasetData = {
             data = data or {},
-            headers = headers,
+            headers = headers or {},
             created = time(),
             modified = time(),
             isLegacy = true
@@ -280,16 +288,7 @@ function ClassyBonusTracker:CreateDataset(name, data, headers, isLegacy)
     else
         -- New structured format with 8 classes
         datasetData = {
-            classes = {
-                Druid = { players = {} },
-                Hunter = { players = {} },
-                Mage = { players = {} },
-                Priest = { players = {} },
-                Rogue = { players = {} },
-                Shaman = { players = {} },
-                Warlock = { players = {} },
-                Warrior = { players = {} }
-            },
+            classes = self:CreateEmptyClassStructure(),
             created = time(),
             modified = time(),
             isLegacy = false
@@ -327,12 +326,15 @@ function ClassyBonusTracker:RenameDataset(oldName, newName)
         return false, "Dataset '" .. oldName .. "' does not exist"
     end
     
-    if self.db.profile.datasets[newName] then
-        return false, "Dataset '" .. newName .. "' already exists"
+    if not newName or type(newName) ~= "string" or newName:trim() == "" then
+        return false, "New dataset name cannot be empty"
     end
     
-    if not newName or newName:trim() == "" then
-        return false, "New dataset name cannot be empty"
+    -- Sanitize the new name
+    newName = newName:trim()
+    
+    if self.db.profile.datasets[newName] then
+        return false, "Dataset '" .. newName .. "' already exists"
     end
     
     -- Copy the dataset to the new name
@@ -451,7 +453,7 @@ function ClassyBonusTracker:UpdatePlayerItem(datasetName, className, playerName,
         return false, "Player not found"
     end
     
-    if itemSlot < 1 or itemSlot > 3 then
+    if itemSlot < 1 or itemSlot > MAX_ITEM_SLOTS then
         return false, "Item slot must be 1, 2, or 3"
     end
     
@@ -471,6 +473,41 @@ function ClassyBonusTracker:GetClassData(datasetName, className)
     end
     
     return dataset.classes[className]
+end
+
+-- Helper function to format player line with items
+function ClassyBonusTracker:FormatPlayerLine(playerName, playerData)
+    if not playerName or not playerData then return nil end
+    
+    local playerLine = tostring(playerName)
+    local hasItems = false
+    
+    for slot = 1, MAX_ITEM_SLOTS do
+        local item = playerData.items and playerData.items[slot]
+        if item and item.name and tostring(item.name) ~= "" and tostring(item.name) ~= "0" then
+            playerLine = playerLine .. " -> " .. tostring(item.name)
+            if item.bonus and tostring(item.bonus) ~= "" and tostring(item.bonus) ~= "0" then
+                playerLine = playerLine .. " (" .. tostring(item.bonus) .. ")"
+            end
+            hasItems = true
+        end
+    end
+    
+    return hasItems and playerLine or nil
+end
+
+-- Helper function to collect players with items for a class
+function ClassyBonusTracker:CollectPlayersWithItems(classData)
+    local playersWithItems = {}
+    if classData and classData.players then
+        for playerName, playerData in pairs(classData.players) do
+            local playerLine = self:FormatPlayerLine(playerName, playerData)
+            if playerLine then
+                table.insert(playersWithItems, playerLine)
+            end
+        end
+    end
+    return playersWithItems
 end
 
 function ClassyBonusTracker:AnnounceClassData(channel, announcementType, className, specificDatasetName)
@@ -508,25 +545,7 @@ function ClassyBonusTracker:AnnounceClassData(channel, announcementType, classNa
         for _, className in ipairs(classOrder) do
             local classData = activeDataset.classes[className]
             if classData and classData.players and next(classData.players) then
-                -- Collect all players for this class first
-                local playersWithItems = {}
-                for playerName, playerData in pairs(classData.players) do
-                    local playerLine = playerName
-                    local hasItems = false
-                    for slot = 1, 3 do
-                        local item = playerData.items and playerData.items[slot]
-                        if item and item.name and item.name ~= "" and item.name ~= "0" then
-                            playerLine = playerLine .. " -> " .. item.name
-                            if item.bonus and item.bonus ~= "" and item.bonus ~= "0" then
-                                playerLine = playerLine .. " (" .. item.bonus .. ")"
-                            end
-                            hasItems = true
-                        end
-                    end
-                    if hasItems then
-                        table.insert(playersWithItems, playerLine)
-                    end
-                end
+                local playersWithItems = self:CollectPlayersWithItems(classData)
                 
                 -- Add class header and players to message queue
                 if #playersWithItems > 0 then
@@ -540,13 +559,16 @@ function ClassyBonusTracker:AnnounceClassData(channel, announcementType, classNa
         end
         
         -- Second pass: send all messages in correct order with slight delay
-        local messageIndex = 0
-        for _, message in ipairs(allMessages) do
-            messageIndex = messageIndex + 1
-            -- Use a timer to ensure messages are sent in order
-            C_Timer.After(messageIndex * 0.1, function()
-                SendChatMessage(message, channel)
-            end)
+        if #allMessages > 0 then
+            -- Send first message immediately
+            SendChatMessage(allMessages[1], channel)
+            
+            -- Send remaining messages with delays
+            for i = 2, #allMessages do
+                C_Timer.After((i - 1) * ANNOUNCEMENT_DELAY, function()
+                    SendChatMessage(allMessages[i], channel)
+                end)
+            end
         end
         
         if totalAnnounced > 0 then
@@ -561,25 +583,8 @@ function ClassyBonusTracker:AnnounceClassData(channel, announcementType, classNa
             -- Send class header
             SendChatMessage(className .. ":", channel)
             
-            -- Collect all players for this class first
-            local playersWithItems = {}
-            for playerName, playerData in pairs(classData.players) do
-                local playerLine = playerName
-                local hasItems = false
-                for slot = 1, 3 do
-                    local item = playerData.items and playerData.items[slot]
-                    if item and item.name and item.name ~= "" and item.name ~= "0" then
-                        playerLine = playerLine .. " -> " .. item.name
-                        if item.bonus and item.bonus ~= "" and item.bonus ~= "0" then
-                            playerLine = playerLine .. " (" .. item.bonus .. ")"
-                        end
-                        hasItems = true
-                    end
-                end
-                if hasItems then
-                    table.insert(playersWithItems, playerLine)
-                end
-            end
+            -- Collect all players for this class
+            local playersWithItems = self:CollectPlayersWithItems(classData)
             
             -- Send all players for this class
             for _, playerLine in ipairs(playersWithItems) do

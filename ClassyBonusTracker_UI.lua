@@ -1483,7 +1483,6 @@ function addon.core:AnnounceDataToRaid(channel)
             local success, error = pcall(SendChatMessage, headerText, channel)
             if not success then
                 print("|cFFFF0000Error:|r Failed to send header: " .. tostring(error))
-                print("|cFFFFFF00Debug:|r Header text was: " .. headerText)
                 return
             end
         end
@@ -1515,7 +1514,6 @@ function addon.core:AnnounceDataToRaid(channel)
             local success, error = pcall(SendChatMessage, rowText, channel)
             if not success then
                 print("|cFFFF0000Error:|r Failed to send row " .. i .. ": " .. tostring(error))
-                print("|cFFFFFF00Debug:|r Row text was: " .. rowText)
                 break -- Stop sending if we hit an error
             end
             
