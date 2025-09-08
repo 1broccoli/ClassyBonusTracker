@@ -304,12 +304,24 @@ function addon.core:AcceptSharedData(data, sender)
                 self.db.profile.sharedData = {}
             end
             
+            local rowCount = 0
+            if data.isLegacy then
+                rowCount = data.data and #data.data or 0
+            elseif data.classes then
+                for _, classData in pairs(data.classes) do
+                    if classData.players then
+                        for _ in pairs(classData.players) do
+                            rowCount = rowCount + 1
+                        end
+                    end
+                end
+            end
             table.insert(self.db.profile.sharedData, {
                 sender = sender,
                 timestamp = data.timestamp,
                 datasetName = datasetName,
                 originalDatasetName = data.datasetName,
-                rows = #data.data
+                rows = rowCount
             })
             
             -- Refresh main window if open
